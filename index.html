@@ -613,7 +613,39 @@ document.querySelector('main').prepend(panel);
 const login=panel.querySelector('#hbTestLogin'),pay=panel.querySelector('#hbTestPay'),status=panel.querySelector('#hbTestStatus');let token='',busy=false,pending=false;const loginState=panel.querySelector('#hbLoginState');
 const say=t=>status.textContent=t;
 async function call(path,data){const r=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(data||{})});const j=await r.json();if(!r.ok)throw Error(j.error+' '+(j.status||''));return j;}
-login.onclick=async()=>{if(token)return;login.disabled=true;login.textContent='로그인 확인 중 / Signing in…';pay.disabled=true;try{if(!window.Pi)throw Error('Pi Browser required');Pi.init({version:'2.0',sandbox:true});const a=await Pi.authenticate(['username','payments'],()=>{pending=true;say('Incomplete payment detected. New payments blocked.');});token=a.accessToken;const u=await call('/me');loginState.textContent='✓ Verified Pi login: '+u.username;loginState.hidden=false;login.textContent='✓ 로그인 완료 / Signed in';login.style.background='#276749';login.style.color='#fff';say(pending?'Incomplete payment detected. New payments blocked.':'로그인 성공 · 테스트 결제 가능 / Ready for test payment');pay.disabled=pending;}catch(e){token='';loginState.hidden=true;login.textContent='Pi 로그인 / Sign in';pay.disabled=true;say('Login failed: '+e.message);}finally{login.disabled=!!token;}};
+// Production access to the registered HANGUL QUEST Testnet URL, not the desktop Sandbox.
+const testOrigin='https://bitrium202255.github.io';
+let initialized=false, needsReload=false;
+function waitForAuth(promise,ms){
+  let timer;
+  return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>{needsReload=true;reject(Error('Pi 인증 응답 지연 / Pi authorization timed out. Reopen in Pi Browser.'));},ms);})]).finally(()=>clearTimeout(timer));
+}
+login.onclick=async()=>{
+  if(token)return;
+  if(needsReload){location.reload();return;}
+  login.disabled=true;login.textContent='로그인 확인 중 / Signing in…';pay.disabled=true;
+  try{
+    if(location.origin!==testOrigin)throw Error('테스트넷 접속 주소 / Open '+testOrigin+' in Pi Browser');
+    if(!window.Pi)throw Error('Pi Browser required / Pi 브라우저에서 실행해 주세요');
+    if(!initialized){Pi.init({version:'2.0',sandbox:false});initialized=true;}
+    say('Pi 인증 요청 중 · 승인창 확인 / Waiting for Pi authorization');
+    const a=await waitForAuth(Pi.authenticate(['username','payments'],()=>{pending=true;say('Incomplete payment detected. New payments blocked.');}),45000);
+    if(!a?.accessToken)throw Error('Pi authentication returned no token');
+    token=a.accessToken;
+    say('서버 인증 중 / Verifying Pi login with server…');
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),20000);
+    let u;
+    try{const r=await fetch(base+'/me',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}',signal:controller.signal});const j=await r.json();if(!r.ok)throw Error((j.error||'Server verification failed')+' '+(j.status||''));u=j;}
+    catch(e){if(e?.name==='AbortError')throw Error('서버 인증 응답 지연 / Server verification timed out');throw e;}
+    finally{clearTimeout(timer);}
+    if(!u?.uid)throw Error('서버 인증 실패 / Missing verified user');
+    loginState.textContent='✓ Verified Pi login: '+(u.username||'');loginState.hidden=false;
+    login.textContent='✓ 로그인 완료 / Signed in';login.style.background='#276749';login.style.color='#fff';
+    say(pending?'Incomplete payment detected. New payments blocked.':'로그인 성공 · 테스트 결제 가능 / Ready for test payment');pay.disabled=pending;
+  }catch(e){token='';loginState.hidden=true;login.textContent=needsReload?'새로고침 후 재시도 / Reload to retry':'Pi 로그인 / Sign in';pay.disabled=true;say('Login failed: '+(e?.message||String(e)));}
+  finally{login.disabled=!!token;}
+};
 pay.onclick=()=>{if(!token||busy||pending)return;if(!confirm('0.01 Test Pi only. Continue?'))return;busy=true;pay.disabled=true;const fail=e=>{say('Payment not confirmed: '+(e?.message||String(e)));busy=false;pending=true;};try{Pi.createPayment({amount:0.01,memo:'Heart Bridge test payment',metadata:{purpose:'hb_test'}},{onReadyForServerApproval:async id=>{try{await call('/approve',{paymentId:id});say('Approved. Awaiting transaction.');}catch(e){fail(e);}},onReadyForServerCompletion:async(id,txid)=>{try{const r=await call('/complete',{paymentId:id,txid});if(!r.completed)throw Error('Completion not verified');say('Test payment completed.');busy=false;pay.disabled=false;}catch(e){fail(e);}},onCancel:()=>{say('Payment cancelled');busy=false;pay.disabled=pending;},onError:fail});}catch(e){fail(e);}};
 })();
 </script>
